@@ -1,0 +1,67 @@
+services:
+  # --- Data source -----------------------------------------------------------
+  cassandra:
+    image: cassandra:4.1
+    container_name: off-cassandra
+    # Keep Cassandra's footprint modest for a laptop.
+    mem_limit: 2g
+    cpus: 2.0
+    environment:
+      CASSANDRA_CLUSTER_NAME: off-cluster
+      MAX_HEAP_SIZE: 1024M
+      HEAP_NEWSIZE: 256M
+    volumes:
+      - cassandra-data:/var/lib/cassandra
+    healthcheck:
+      test: ["CMD-SHELL", "cqlsh -e 'describe keyspaces' || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 15
+      start_period: 90s
+
+  # --- Schema bootstrap (one-shot): creates keyspace + tables ----------------
+  cassandra-init:
+    image: cassandra:4.1
+    container_name: off-cassandra-init
+    depends_on:
+      cassandra:
+        condition: service_healthy
+    volumes:
+      - ./db/init.cql:/init/init.cql:ro
+    command: ["cqlsh", "cassandra", "-f", "/init/init.cql"]
+    restart: "no"
+
+  # --- Source seeding (one-shot): loads sampled CSV into products ------------
+  seed:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: openfoodfacts-cassandra-clustering:latest
+    container_name: off-seed
+    depends_on:
+      cassandra-init:
+        condition: service_completed_successfully
+    mem_limit: 3g
+    cpus: 2.0
+    volumes:
+      - ./data:/app/data
+    command: ["python", "scripts/seed_cassandra.py"]
+    restart: "no"
+
+  # --- Model: reads source, clusters, writes results -------------------------
+  spark-job:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: openfoodfacts-cassandra-clustering:latest
+    container_name: off-model
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    mem_limit: 3g
+    cpus: 2.0
+    command: ["python", "main.py"]
+    restart: "no"
+
+volumes:
+  cassandra-data:
